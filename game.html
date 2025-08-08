@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Day 63 — Procedural Story Generator</title>
+<style>
+  :root { --bg:#0b0f13; --fg:#e6f0ff; --muted:#9fb3c8; --accent:#6ae3ff; --ok:#7CFF7A; --warn:#FFBD6A; --bad:#FF6A6A; }
+  * { box-sizing:border-box; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial; }
+  body { margin:0; background:linear-gradient(180deg,#0b0f13,#0e151d); color:var(--fg); display:grid; grid-template-columns: 280px 1fr; height:100vh; }
+  aside { border-right:1px solid #1d2732; padding:16px; overflow:auto; }
+  main { display:flex; flex-direction:column; }
+  h1 { margin:0 0 8px; font-size:18px; color:var(--accent); letter-spacing:.5px; }
+  .small { color:var(--muted); font-size:12px; }
+  .stat { display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px dashed #213044; }
+  .bar { height:8px; background:#132031; border-radius:99px; overflow:hidden; margin-top:6px; }
+  .bar > span { display:block; height:100%; background:linear-gradient(90deg,#38f,#6ae3ff); }
+  #inv { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .chip { border:1px solid #284055; padding:4px 8px; border-radius:999px; color:var(--muted); }
+  #log { flex:1; overflow:auto; padding:16px; line-height:1.6; }
+  #log p { margin:0 0 12px; }
+  #log .sys { color:var(--muted); }
+  #log .good { color:var(--ok); }
+  #log .bad { color:var(--bad); }
+  #log .choice { color:var(--accent); cursor:pointer; text-decoration:underline; }
+  #composer { display:flex; gap:8px; padding:12px; border-top:1px solid #1d2732; background:#0b121a; }
+  #input { flex:1; background:#0c141e; border:1px solid #1e2a38; color:var(--fg); padding:12px; border-radius:10px; }
+  button { background:#142132; border:1px solid #24415a; color:var(--fg); padding:10px 14px; border-radius:10px; cursor:pointer; }
+  button:hover { filter:brightness(1.15); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .kbd { font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas; background:#0d1824; border:1px solid #22344a; padding:2px 6px; border-radius:6px; color:#c9e3ff; }
+  .pill { padding:2px 8px; border-radius:999px; border:1px solid #27445d; color:#a8c4dd; }
+  .sp { height:8px; }
+</style>
+</head>
+<body>
+  <aside>
+    <h1>Warden of Tales</h1>
+    <div class="small">A procedural, branching, parser-style adventure.</div>
+    <div class="sp"></div>
+    <div class="stat"><span>Courage</span><strong id="courageV">5</strong></div>
+    <div class="bar"><span id="courageB" style="width:50%"></span></div>
+    <div class="stat"><span>Wit</span><strong id="witV">5</strong></div>
+    <div class="bar"><span id="witB" style="width:50%"></span></div>
+    <div class="stat"><span>Mercy</span><strong id="mercyV">5</strong></div>
+    <div class="bar"><span id="mercyB" style="width:50%"></span></div>
+    <div class="stat"><span>Reputation</span><strong id="repV">0</strong></div>
+    <div class="bar"><span id="repB" style="width:0%"></span></div>
+    <div class="sp"></div>
+    <div class="small">Inventory</div>
+    <div id="inv"></div>
+    <div class="sp"></div>
+    <div class="small">Seed & Mode</div>
+    <div class="row">
+      <input id="seed" class="kbd" value="" style="width:120px" />
+      <button id="reroll">Reroll</button>
+    </div>
+    <div class="sp"></div>
+    <div class="small">Quick Help</div>
+    <p class="small">Type actions like <span class="kbd">go north</span>, <span class="kbd">look</span>, <span class="kbd">talk to guard</span>, <span class="kbd">take torch</span>, <span class="kbd">use rope</span>, <span class="kbd">fight wolf</span>. Click blue choices to branch.</p>
+    <div class="row">
+      <button id="save">Save</button>
+      <button id="load">Load</button>
+      <button id="reset">New Run</button>
+    </div>
+  </aside>
+
+  <main>
+    <div id="log"></div>
+    <div id="composer">
+      <input id="input" placeholder="What do you do?" autofocus />
+      <button id="send">Act</button>
+    </div>
+  </main>
+
+<script>
+/* ====================== UTIL / RNG ====================== */
+function xmur3(str){for(var i=0,h=1779033703^str.length;i<str.length;i++)h=Math.imul(h^str.charCodeAt(i),3432918353),h=h<<13|h>>>19;return function(){h=Math.imul(h^h>>>16,2246822507);h=Math.imul(h^h>>>13,3266489909);return (h^h>>>16)>>>0}}
+function mulberry32(a){return function(){var t=a+=0x6D2B79F5;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return ((t^t>>>14)>>>0)/4294967296}}
+function pick(rng, arr){return arr[Math.floor(rng()*arr.length)]}
+function clamp(n, a, b){return Math.max(a, Math.min(b, n))}
+function sentenceCase(s){return s.charAt(0).toUpperCase()+s.slice(1)}
+const SYNS = {
+  see:["notice","spot","glimpse","observe"],
+  go:["head","move","venture","proceed"],
+  fight:["confront","engage","clash with","battle"],
+  take:["pick up","grab","secure","pocket"],
+  talk:["confer with","address","speak to","parley with"],
+  use:["apply","employ","wield"],
+  find:["discover","uncover","come across"]
+}
+
+/* ====================== WORLD GEN ====================== */
+const BIOMES = [
+  { key:"mist-forest", emoji:"🌫️🌲", hazards:["wolf","bog","thorn"], ally:["hermit","dryad"], loot:["mossy key","herb","rope"], theme:["silver fog coils around ancient pines.","roots knot like sleeping serpents.","distant chimes ring with no source."] },
+  { key:"sunken-city", emoji:"🏛️💧", hazards:["ooze","golem","rubble"], ally:["librarian","ghost scholar"], loot:["bronze coin","chalk","ancient map"], theme:["colonnades drown knee-deep in glassy water.","mosaics wink beneath ripples.","air tastes of copper and old prayers."] },
+  { key:"ember-desert", emoji:"🔥🏜️", hazards:["scorpion","sand wraith","heat"], ally:["nomad","water-broker"], loot:["waterskin","obsidian shard","sun veil"], theme:["dunes sing in the wind.","heat mirages echo your steps.","charcoal meteors pepper the flats."] },
+  { key:"clockwork-borough", emoji:"⚙️🏚️", hazards:["ratking","sparks","gearfall"], ally:["tinkerer","guild runner"], loot:["cog pass","oil can","wire"], theme:["steam sighs from iron vents.","lanterns tick like patient hearts.","catwalks braid the skyline."] }
+];
+
+const EVENTS = {
+  puzzle: [
+    (ctx)=>`A puzzling door bears three sigils: <i>wing</i>, <i>flame</i>, <i>tide</i>. Only one opens the way.`,
+    (ctx)=>`A riddle is etched on stone: “I speak without a mouth and hear without ears. What am I?”`,
+  ],
+  encounter: [
+    (ctx)=>`A ${pick(ctx.rng, ctx.biome.hazards)} prowls near.`,
+    (ctx)=>`You meet a wary ${pick(ctx.rng, ctx.biome.ally)} guarding a bundle.`,
+  ],
+  find: [
+    (ctx)=>`You ${pick(ctx.rng,SYNS.find)} a ${pick(ctx.rng, ctx.biome.loot)} half-buried.`,
+    (ctx)=>`Under debris lies a locked coffer—its hinges sigh.`,
+  ]
+}
+
+/* ====================== GAME STATE ====================== */
+const initialState = (seedStr) => {
+  const seed = seedStr || String(Math.floor(Math.random()*1e9));
+  const rng = mulberry32(xmur3(seed)());
+  const biome = pick(rng, BIOMES);
+  return {
+    seed, rng, biome,
+    stats:{ courage:5, wit:5, mercy:5, rep:0, hp:10, maxhp:10 },
+    inventory:["torch"],
+    node: 0,
+    flags:{ doorSolved:false, riddleSolved:false },
+    log:[`<span class="sys">Seed ${seed} · Biome ${biome.emoji} <b>${biome.key}</b></span>`,
+         sentenceCase(pick(rng, biome.theme))],
+    choices:[],
+  }
+}
+
+let G = initialState();
+
+/* ====================== RENDER ====================== */
+const el = (id)=>document.getElementById(id);
+const log = el('log');
+
+function addLog(html, cls=""){ 
+  const p = document.createElement('p');
+  if (cls) p.classList.add(cls);
+  p.innerHTML = html;
+  log.appendChild(p);
+  log.scrollTop = log.scrollHeight;
+}
+
+function renderAll(){
+  el('courageV').textContent = G.stats.courage;
+  el('witV').textContent = G.stats.wit;
+  el('mercyV').textContent = G.stats.mercy;
+  el('repV').textContent = G.stats.rep;
+  el('courageB').style.width = (G.stats.courage*10)+"%";
+  el('witB').style.width = (G.stats.wit*10)+"%";
+  el('mercyB').style.width = (G.stats.mercy*10)+"%";
+  el('repB').style.width = clamp(G.stats.rep,0,10)*10+"%";
+  el('seed').value = G.seed;
+  const inv = el('inv'); inv.innerHTML = "";
+  G.inventory.forEach(x=>{ const c=document.createElement('div'); c.className='chip'; c.textContent=x; inv.appendChild(c); });
+}
+
+/* ====================== STORY ENGINE ====================== */
+function offerChoices(list){
+  G.choices = list;
+  list.forEach((c,i)=>{
+    addLog(`➤ <span class="choice" data-i="${i}">${c.label}</span>`);
+  });
+  bindChoiceClicks();
+}
+function bindChoiceClicks(){
+  [...document.querySelectorAll('.choice')].forEach(a=>{
+    a.onclick = () => {
+      const i = +a.dataset.i;
+      const ch = G.choices[i];
+      if (!ch) return;
+      G.choices = [];
+      ch.run();
+    }
+  });
+}
+
+function damage(n, reason){
+  G.stats.hp = clamp(G.stats.hp - n, 0, G.stats.maxhp);
+  addLog(`You take ${n} damage (${reason}). HP ${G.stats.hp}/${G.stats.maxhp}.`, n>0 ? "bad":"");
+  if (G.stats.hp<=0){
+    addLog("You collapse. The story pauses, but the world keeps whispering your name. <b>GAME OVER</b>", "bad");
+    G.choices = [];
+  }
+}
+
+function heal(n, src){
+  G.stats.hp = clamp(G.stats.hp + n, 0, G.stats.maxhp);
+  addLog(`You recover ${n} HP${src?` from ${src}`:""}. HP ${G.stats.hp}/${G.stats.maxhp}.`,"good");
+}
+
+function nextNode(){
+  G.node++;
+  const ctx = {rng:G.rng, biome:G.biome};
+  const typ = pick(G.rng, ["puzzle","encounter","find","encounter","find"]);
+  addLog(pick(G.rng, G.biome.theme));
+  addLog(EVENTS[typ].map(f=>f(ctx))[0]);
+  // Offer generic choices each node
+  offerChoices([
+    { label:"Survey the area (look)", run:()=>parser("look") },
+    { label:"Advance cautiously (go forward)", run:()=>parser("go forward") },
+    { label:"Call out for company (talk)", run:()=>parser("talk") },
+    { label:"Search debris (search)", run:()=>parser("search") },
+  ]);
+}
+
+function startRun(seedOpt){
+  G = initialState(seedOpt);
+  log.innerHTML = "";
+  G.log.forEach(x=>addLog(x));
+  // Opening scene choice
+  offerChoices([
+    { label:"Light the torch", run:()=>{ addLog(`${pick(G.rng,SYNS.use)} your torch. Shadows recoil.`); nextNode(); } },
+    { label:"Feel your way in the dark", run:()=>{ addLog("You proceed blind. Something scrapes your boot."); damage(1,"stumble"); nextNode(); } },
+  ]);
+  renderAll();
+}
+
+/* ====================== NLP-ish PARSER ====================== */
+const INTENTS = [
+  { name:"look",    rx:/^(look|survey|examine|scan)/ },
+  { name:"go",      rx:/^(go|move|head|walk|run)(?:\s+(north|south|east|west|forward|back))?/ },
+  { name:"take",    rx:/^(take|grab|pick|pocket)\s+(.*)/ },
+  { name:"talk",    rx:/^(talk|speak|parley|ask)(?:\s+(to|with))?\s*(.*)/ },
+  { name:"fight",   rx:/^(fight|attack|hit|strike|battle)\s*(.*)/ },
+  { name:"use",     rx:/^(use|apply|wield)\s+(.*)/ },
+  { name:"search",  rx:/^(search|rummage|loot|dig)/ },
+  { name:"help",    rx:/^(help|\?)/ },
+  { name:"stats",   rx:/^(stats|status|sheet)/ },
+];
+
+function parser(inputRaw){
+  const input = inputRaw.trim().toLowerCase();
+  if (!input) return;
+  addLog(`<span class="sys">➤ ${inputRaw}</span>`);
+  for (const it of INTENTS){
+    const m = input.match(it.rx);
+    if (m){ return handleIntent(it.name, m) }
+  }
+  // Fallback: keyword effects
+  if (/riddle/.test(input)) return resolveRiddle(input);
+  addLog("The world fails to parse your intent. Try verbs like <i>go</i>, <i>look</i>, <i>take</i>, <i>talk</i>, <i>fight</i>, <i>use</i>, <i>search</i>.", "sys");
+}
+
+function handleIntent(name, m){
+  switch(name){
+    case "help":
+      addLog(`Valid forms: <i>look</i> · <i>go north</i> · <i>take rope</i> · <i>talk to hermit</i> · <i>fight wolf</i> · <i>use key</i> · <i>search</i> · <i>stats</i>`, "sys"); return;
+    case "stats":
+      addLog(`Courage ${G.stats.courage}, Wit ${G.stats.wit}, Mercy ${G.stats.mercy}, Rep ${G.stats.rep}, HP ${G.stats.hp}/${G.stats.maxhp}. Inventory: ${G.inventory.join(", ")||"—"}`, "sys"); return;
+    case "look":
+      addLog(`${pick(G.rng,SYNS.see)} traces of recent passage. ${pick(G.rng,G.biome.theme)}`);
+      if (!G.flags.doorSolved && G.node<2) addLog("An old door watches you, patient as stone. Three sigils wait for a touch: wing, flame, tide.");
+      return;
+    case "go": {
+      const dir = m[2]||"forward";
+      const verbs = SYNS.go;
+      addLog(`${sentenceCase(pick(G.rng,verbs))} ${dir}. Footing ${pick(G.rng,["holds","falters","echoes","softens"])}.`);
+      if (Math.random()<0.35) hazardTick();
+      nextNode();
+      return;
+    }
+    case "take": {
+      const item = m[2];
+      if (!item){ addLog("Take what?","sys"); return; }
+      const found = maybeFind(item);
+      if (found){ addLog(`${sentenceCase(pick(G.rng,SYNS.take))} the ${found}. It might matter later.`); gainItem(found); }
+      else addLog(`You fumble for a ${item}, but only dust answers.`);
+      return;
+    }
+    case "talk": {
+      const who = m[3]||"anyone";
+      const mood = pick(G.rng,["cautiously","warmly","formally","in whispers"]);
+      const reply = npcReply(who);
+      addLog(`You ${pick(G.rng,SYNS.talk)} ${mood}.`);
+      addLog(`<i>${reply.line}</i>`);
+      if (reply.effect==="heal") heal(2, "kind words");
+      if (reply.effect==="rep+") { G.stats.rep++; renderAll(); addLog("Your name travels a little farther.","good"); }
+      if (reply.effect==="clue") addLog("Clue: the answer is something you cannot hold.");
+      return;
+    }
+    case "fight": {
+      const foe = m[2]||pick(G.rng,G.biome.hazards);
+      const roll = Math.ceil(G.stats.courage + G.stats.wit*0.5 + (G.inventory.includes("obsidian shard")?1:0) + (G.inventory.includes("oil can")?1:0) + (Math.random()*4));
+      if (roll>=8){ addLog(`${sentenceCase(pick(G.rng,SYNS.fight))} the ${foe} and prevail.`, "good"); G.stats.rep++; maybeDropLoot(); }
+      else { addLog(`The ${foe} presses you hard.`, "bad"); damage( Math.random()<0.5?2:3, foe ); }
+      renderAll();
+      return;
+    }
+    case "use": {
+      const what = m[2];
+      if (!G.inventory.includes(what)){ addLog(`You don't have a ${what}.`, "sys"); return; }
+      if (["mossy key","cog pass","bronze coin","chalk"].includes(what) && !G.flags.doorSolved){
+        addLog(`You fit the ${what} to the door. Mechanisms hum. The correct sigil flashes.`);
+        G.flags.doorSolved = true; G.stats.wit++; G.stats.rep++; renderAll();
+        addLog("A passage yawns open to a brighter corridor.","good");
+        return;
+      }
+      if (what==="herb"){ heal(3,"herb"); removeItem("herb"); return; }
+      if (what==="waterskin"){ heal(2,"water"); return; }
+      if (what==="rope"){ addLog("You secure a safe crossing over the gap."); return; }
+      addLog(`You ${pick(G.rng,SYNS.use)} the ${what}, but nothing immediate happens.`);
+      return;
+    }
+    case "search": {
+      const found = pick(G.rng, [pick(G.rng,G.biome.loot), null, "old note", null, "lockpick"]);
+      if (found){ addLog(`You turn over debris and find a <b>${found}</b>.`); gainItem(found); if (found==="old note") addLog("The note reads: “Answer what repeats without a body.”"); }
+      else { addLog("You find only silt and echoes."); if (Math.random()<0.3) hazardTick(); }
+      return;
+    }
+  }
+}
+
+function hazardTick(){
+  const h = pick(G.rng, G.biome.hazards);
+  const ev = pick(G.rng,[
+    ()=>{ addLog(`A lurking ${h} strikes from nowhere!`,"bad"); damage(2,h); },
+    ()=>{ addLog(`Loose ${h==="rubble"?"stones":"ground"} gives way.`,"bad"); damage(1,"fall"); },
+    ()=>{ addLog(`You narrowly avoid a ${h}.`,"good"); G.stats.courage++; renderAll(); },
+  ]);
+  ev();
+}
+
+function maybeFind(name){
+  const inBiome = G.biome.loot.find(x=>x.includes(name)) || null;
+  return inBiome || (["key","map","rope","herb","note","lockpick","waterskin","oil","shard"].find(k=>name.includes(k))? name : null);
+}
+function gainItem(x){ if (!G.inventory.includes(x)) G.inventory.push(x); renderAll(); }
+function removeItem(x){ G.inventory = G.inventory.filter(i=>i!==x); renderAll(); }
+function maybeDropLoot(){
+  if (Math.random()<0.6){
+    const loot = pick(G.rng, G.biome.loot);
+    addLog(`The foe drops a <b>${loot}</b>.`);
+    gainItem(loot);
+  }
+}
+
+function npcReply(who){
+  const kind = /hermit|nomad|tink|librarian|ghost|ally/.test(who) ? "ally" : pick(G.rng,["ally","neutral","shady"]);
+  if (kind==="ally"){
+    G.stats.mercy++; renderAll();
+    return { line: `"Share your light, traveler. Choose <span class="choice" data-i="hint1">tide</span> when stone asks."`, effect:"clue" };
+  }
+  if (kind==="neutral"){
+    return { line: `"Names have weight. Earn yours by sparing what you could slay."`, effect: Math.random()<0.5?"rep+":null };
+  }
+  return { line: `"Coins talk and doors listen. Chalk speaks for free."`, effect: Math.random()<0.5?"heal":null };
+}
+
+/* ====== Riddle (tiny NLP): looks for “echo” or synonyms ====== */
+function resolveRiddle(text){
+  if (G.flags.riddleSolved){ addLog("The riddle has already given up its secret.","sys"); return; }
+  const ans = ["echo","an echo","your echo"];
+  if (ans.some(a=>text.includes(a))){
+    addLog("The stone seems pleased: “Answered without hands.” The path eases open.","good");
+    G.flags.riddleSolved = true; G.stats.wit+=2; G.stats.rep++; renderAll();
+    offerChoices([
+      { label:"Step through the revealed passage", run:()=>{ addLog("You enter a chamber threaded with light."); rewardScene(); } },
+      { label:"Mark the place with chalk", run:()=>{ gainItem("chalk"); addLog("You circle back safely."); nextNode(); } }
+    ]);
+  } else {
+    addLog("The air remains still. Perhaps think of something that repeats your words without a body.");
+  }
+}
+
+function rewardScene(){
+  addLog("On a plinth sits a compact device—the <i>Warden</i>—whirring with quiet promise.");
+  gainItem("warden device");
+  G.stats.maxhp++; heal(1,"renewal"); G.stats.courage++; renderAll();
+  offerChoices([
+    { label:"Press forward toward the tale’s climax", run:()=>finale() },
+    { label:"Keep exploring a while longer", run:()=>nextNode() },
+  ]);
+}
+
+function finale(){
+  // Ending depends on highest stat and moral choices
+  const {courage, wit, mercy, rep} = G.stats;
+  const top = Object.entries({courage, wit, mercy}).sort((a,b)=>b[1]-a[1])[0][0];
+  const endings = {
+    courage:"You stand before the gate of iron. It opens not to keys but to those who keep moving.",
+    wit:"You trace sigils in the dust. Mechanisms align to the thought you carry.",
+    mercy:"You spare the watcher. It chooses to guide, not guard, and the city exhales."
+  };
+  addLog(`<b>Climax:</b> ${endings[top]}`);
+  const grade = rep>=5 ? "legend" : rep>=3 ? "renown" : "whisper";
+  addLog(`Your name becomes a ${grade}. Credits roll in the distance. <b>THE END</b>`, "good");
+  offerChoices([
+    { label:"New Run (keep seed)", run:()=>startRun(G.seed) },
+    { label:"New Run (new seed)", run:()=>startRun() },
+  ]);
+}
+
+/* ====================== SAVE / LOAD ====================== */
+function saveGame(){
+  const data = JSON.stringify(G, (k,v)=> (k==="rng"?undefined:v));
+  localStorage.setItem("warden-save", data);
+  addLog("Saved.","sys");
+}
+function loadGame(){
+  const data = localStorage.getItem("warden-save");
+  if (!data){ addLog("No save found.","sys"); return; }
+  const o = JSON.parse(data);
+  const seed = o.seed;
+  o.rng = mulberry32(xmur3(seed)());
+  G = o;
+  log.innerHTML = "";
+  addLog(`<span class="sys">Loaded seed ${seed} in ${G.biome.key}</span>`);
+  renderAll();
+}
+
+/* ====================== WIRE UI ====================== */
+el('send').onclick = ()=>{ const v = el('input').value; el('input').value=""; parser(v); }
+el('input').addEventListener('keydown', (e)=>{ if (e.key==="Enter") el('send').click(); });
+el('save').onclick = saveGame;
+el('load').onclick = loadGame;
+el('reset').onclick = ()=>startRun();
+el('reroll').onclick = ()=>startRun();
+startRun(); // bootstrap
+
+</script>
+</body>
+</html>
